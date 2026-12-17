@@ -8,6 +8,10 @@ for human readability.
 ## Changes in the MATRIX-Trixi.jl fork
 
 #### Added
+- Added experimental `Trixi.MixedDimensionalDG` operators for scalar Bernstein
+  SIPG on affine triangles coupled to embedded line networks. The module provides
+  resolved normal profiles, weak face transmission, condensed junctions and
+  conservative coefficient limiting.
 - MATRIX API 1.4 extends `NormalParabolicFlux` to 2D TreeMesh and DGMulti
   and adds `Trixi.dgmulti_parabolic_face_integrals` for oriented face traces.
   The DGMulti extension points `Trixi.dgmulti_gradient_variable`,

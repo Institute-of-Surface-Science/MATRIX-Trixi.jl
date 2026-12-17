@@ -190,3 +190,35 @@ Quantities in `md::MeshData`:
   normal scaled by the face Jacobian `md.Jf` at face quadrature points.
 
 For more details, please see the [StartUpDG.jl docs](https://jlchan.github.io/StartUpDG.jl/dev/).
+## Mixed-dimensional diffusion on supplied triangles
+
+`Trixi.MixedDimensionalDG` provides experimental assembled symmetric interior
+penalty (SIPG) operators for scalar diffusion. It reuses the polynomial `DGMulti`
+reference triangle. Its unknowns are Bernstein coefficients in discontinuous
+cell and segment blocks. These matrices use CPU `Float64` arithmetic and are
+intended for implicit solves of `M * du/dt + K * u = load`. A DGSEM nodal step
+limiter would act on the wrong representation.
+
+```julia
+using Trixi
+const MDG = Trixi.MixedDimensionalDG
+x = [0.0 0.5 1.0 0.0 0.5 1.0; 0.0 0.0 0.0 1.0 1.0 1.0]
+cells = [1 2 5; 1 4 5; 2 3 6; 2 5 6]
+op = MDG.assemble(x, cells, [1.0, 1.0, 0.01, 0.01], [1 4; 3 6], 2)
+@assert sum(op.z) ≈ 1.0
+```
+
+For a line network use `MDG.assemble(g, pg, pl; film)` with one degree per
+triangle and segment. Supply mapped cell coordinates and physical measure
+scales; the caller owns the geometry, material labels and unit convention.
+The operator returns `M`, `K`, integration weights `z`, block ranges and a
+same-region adjacency graph. Use `MDG.film_space` to resolve the transverse
+profile. Its minus-side mask defines the normal independently of edge order.
+`MDG.add_transmission!` accepts two independent conductances and a parallel
+transfer path. The default ideal faces use symmetric Nitsche coupling. The
+junction trace is eliminated locally without adding point storage.
+
+`MDG.limit!` takes coefficients normalized to `[0, 1]` and a `MDG.Bounds`
+audit. If the cell averages cannot be repaired using the permitted adjacency,
+the failure count must be inspected. For complete mixed-order, reversed-edge
+and finite-resistance examples, see `test/test_mixed_dimensional_dg.jl`.

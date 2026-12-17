@@ -20,3 +20,6 @@ include("shock_capturing.jl")
 
 # parabolic terms for DGMulti solvers
 include("dg_parabolic.jl")
+
+# Assembled Bernstein SIPG operators on affine triangles and embedded lines.
+include("mixed_dimension/mixed_dimension.jl")
