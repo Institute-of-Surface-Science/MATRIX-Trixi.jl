@@ -86,16 +86,55 @@ function create_cache_parabolic(mesh::DGMultiMesh,
             local_flux_face_values_threaded)
 end
 
+"""
+    Trixi.dgmulti_gradient_variable(u, element, equations)
+
+Return the variable differentiated on `element`. This allows discontinuous
+element data to enter the transformation even when two nodes coincide in space.
+By default use the equation's ordinary gradient-variable transformation.
+"""
+@inline function dgmulti_gradient_variable(u, element, equations)
+    return gradient_variable_transformation(equations)(u, equations)
+end
+
+"""
+    Trixi.dgmulti_element_diffusivity(equations, element, t)
+
+Opt into isotropic, elementwise constant DGMulti diffusion by returning the
+coefficient multiplying the gradient at stage time `t`. Use the space/time
+dependent flux trait and provide a global diffusivity bound for timestep and
+boundary penalties. The interior LDG penalty uses the larger adjacent value.
+Return `nothing` (the default) to use the standard quadrature-point flux and
+penalty. The choice of path must be consistent across the mesh.
+"""
+@inline dgmulti_element_diffusivity(equations, element, t) = nothing
+
+"""
+    Trixi.dgmulti_interface_condition(equations, idM, idP)
+
+Return `nothing` for the usual LDG coupling, or a callable prescribing the
+outward numerical parabolic flux at an interior face node. `idM` and `idP` are
+the paired global face-node indices in `mesh.md.mapM` and `mesh.md.mapP`.
+The callable receives `(uM, uP, elementM, elementP, t, equations)` with the two
+gradient-variable traces. It must return opposite fluxes on the two sides,
+without a surface Jacobian. Such a face uses the local trace for the gradient
+and no additional LDG penalty. Physical boundary conditions are independent.
+"""
+@inline dgmulti_interface_condition(equations, idM, idP) = nothing
+
+@inline dgmulti_face_element(id, dg) = (id - 1) ÷ dg.basis.Nfq + 1
+
 # Transform solution variables prior to taking the gradient
 # (e.g., conservative to primitive variables). Defaults to doing nothing.
 # TODO: can we avoid copying data?
 function transform_variables!(u_transformed, u, mesh,
                               equations_parabolic::AbstractEquationsParabolic,
                               dg::DGMulti, cache)
-    transformation = gradient_variable_transformation(equations_parabolic)
-
-    @threaded for i in eachindex(u)
-        u_transformed[i] = transformation(u[i], equations_parabolic)
+    @threaded for e in eachelement(mesh, dg)
+        for i in axes(u, 1)
+            u_transformed[i, e] = dgmulti_gradient_variable(u[i, e], e,
+                                                           equations_parabolic)
+        end
     end
 
     return nothing
@@ -212,6 +251,11 @@ end
     @threaded for face_node_index in each_face_node_global(mesh, dg)
         idM, idP = mapM[face_node_index], mapP[face_node_index]
         uM, uP = u_face_values[idM], u_face_values[idP]
+        if idM != idP && !isnothing(dgmulti_interface_condition(equations, idM, idP))
+            # The strong gradient lifts the difference from the local trace.
+            scalar_flux_face_values[idM] = zero(uM)
+            continue
+        end
         normal = dgmulti_ldg_normal(nxyz, idM, idP)
         numerical_trace = flux_parabolic(uM, uP, normal, Gradient(), equations,
                                          parabolic_scheme)
@@ -409,6 +453,14 @@ function calc_parabolic_fluxes!(flux_parabolic, u, gradients, t,
     (; local_u_values_threaded) = cache_parabolic
 
     @threaded for e in eachelement(mesh, dg)
+        # A coefficient selected by element is single-valued even at shared nodes.
+        diffusivity = dgmulti_element_diffusivity(equations, e, t)
+        if !isnothing(diffusivity)
+            for i in axes(gradients[1], 1), dim in eachdim(mesh)
+                flux_parabolic[dim][i, e] = diffusivity * gradients[dim][i, e]
+            end
+            continue
+        end
         local_u_values = local_u_values_threaded[Threads.threadid()]
         fill!(local_u_values, zero(eltype(local_u_values)))
         apply_to_each_field(mul_by!(dg.basis.Vq), local_u_values, view(u, :, e))
@@ -447,14 +499,27 @@ function calc_parabolic_penalty!(scalar_flux_face_values, u_face_values, t,
     @threaded for face_node_index in each_face_node_global(mesh, dg)
         idM, idP = mapM[face_node_index], mapP[face_node_index]
         idM == idP && continue
+        if parabolic_scheme isa ParabolicFormulationLocalDG &&
+           !isnothing(dgmulti_interface_condition(equations, idM, idP))
+            continue
+        end
         uM, uP = u_face_values[idM], u_face_values[idP]
         inverse_normal_length = max(inverse_normal_lengths[idM],
                                     inverse_normal_lengths[idP])
-        xM = SVector(getindex.(xyzf, idM))
-        xP = SVector(getindex.(xyzf, idP))
-        x = 0.5f0 * (xM + xP)
-        penalty_flux = penalty(uP, uM, inverse_normal_length, x, t, equations,
-                               parabolic_scheme)
+        dM = dgmulti_element_diffusivity(equations, dgmulti_face_element(idM, dg), t)
+        if isnothing(dM) || !(parabolic_scheme isa ParabolicFormulationLocalDG)
+            xM = SVector(getindex.(xyzf, idM))
+            xP = SVector(getindex.(xyzf, idP))
+            x = 0.5f0 * (xM + xP)
+            penalty_flux = penalty(uP, uM, inverse_normal_length, x, t, equations,
+                                   parabolic_scheme)
+        elseif isnothing(parabolic_scheme.penalty_parameter)
+            continue
+        else
+            dP = dgmulti_element_diffusivity(equations, dgmulti_face_element(idP, dg), t)
+            penalty_flux = inverse_normal_length * parabolic_scheme.penalty_parameter *
+                           (uP - uM) * max(dM, dP)
+        end
         scalar_flux_face_values[idM] += Jf[idM] * penalty_flux
     end
 
@@ -567,7 +632,7 @@ end
 function calc_interface_flux_divergence!(scalar_flux_face_values,
                                          mesh, equations, dg,
                                          parabolic_scheme::ParabolicFormulationBassiRebay1,
-                                         cache, cache_parabolic)
+                                         cache, cache_parabolic, t)
     flux_parabolic_face_values = cache_parabolic.gradients_face_values # reuse storage
     (; mapM, mapP, nxyzJ) = mesh.md
 
@@ -593,13 +658,22 @@ end
                                                  mesh::DGMultiMesh, equations,
                                                  dg::DGMulti,
                                                  parabolic_scheme::ParabolicFormulationLocalDG,
-                                                 cache, cache_parabolic)
+                                                 cache, cache_parabolic, t)
     flux_parabolic_face_values = cache_parabolic.gradients_face_values
+    u_face_values = cache_parabolic.u_face_values
     (; mapM, mapP, nxyz, nxyzJ) = mesh.md
 
     @threaded for face_node_index in each_face_node_global(mesh, dg, cache,
                                                            cache_parabolic)
         idM, idP = mapM[face_node_index], mapP[face_node_index]
+        condition = idM == idP ? nothing : dgmulti_interface_condition(equations, idM, idP)
+        if !isnothing(condition)
+            flux = condition(u_face_values[idM], u_face_values[idP],
+                             dgmulti_face_element(idM, dg), dgmulti_face_element(idP, dg),
+                             t, equations)
+            scalar_flux_face_values[idM] = mesh.md.Jf[idM] * flux
+            continue
+        end
         normal = dgmulti_ldg_normal(nxyz, idM, idP)
 
         flux_face_value = zero(eltype(scalar_flux_face_values))
@@ -636,8 +710,8 @@ function calc_divergence!(du, u::StructArray, t, flux_parabolic, mesh::DGMultiMe
     # compute fluxes at interfaces
     (; scalar_flux_face_values) = cache_parabolic
     calc_interface_flux_divergence!(scalar_flux_face_values,
-                                    mesh, equations, dg, parabolic_scheme, cache,
-                                    cache_parabolic)
+                                     mesh, equations, dg, parabolic_scheme, cache,
+                                     cache_parabolic, t)
 
     calc_boundary_flux!(scalar_flux_face_values, cache_parabolic.u_face_values, t,
                         Divergence(),

@@ -5,18 +5,25 @@
 @muladd begin
 #! format: noindent
 
-@inline function normal_sign_1d(direction, ::Type{T}) where {T}
-    if direction == 1
-        return -one(T) # x_neg
-    elseif direction == 2
-        return one(T) # x_pos
-    else
-        throw(ArgumentError("Invalid 1D boundary direction $direction"))
+# TreeMesh stores coordinate-oriented fluxes, unlike DGMulti's outward normal fluxes.
+@inline function tree_boundary_flux(::TreeMesh{1}, dg, elements, element, direction,
+                                    component)
+    return elements.surface_flux_values[component, direction, element]
+end
+
+@inline function tree_boundary_flux(::TreeMesh{2}, dg, elements, element, direction,
+                                    component)
+    (; surface_flux_values, inverse_jacobian) = elements
+    result = zero(eltype(surface_flux_values))
+    for node in eachnode(dg)
+        result += dg.basis.weights[node] *
+                  surface_flux_values[component, node, direction, element]
     end
+    return result / inverse_jacobian[element]
 end
 
 function analyze(surface_variable::AnalysisSurfaceIntegral{Variable}, du, u, t,
-                 mesh::TreeMesh{1}, equations::AbstractEquationsParabolic,
+                 mesh::Union{TreeMesh{1}, TreeMesh{2}}, equations::AbstractEquationsParabolic,
                  dg::DGSEM, cache,
                  semi::SemidiscretizationParabolic) where {
                                                            Component,
@@ -24,7 +31,6 @@ function analyze(surface_variable::AnalysisSurfaceIntegral{Variable}, du, u, t,
                                                            NormalParabolicFlux{Component}
                                                            }
     @unpack variable, boundary_symbols = surface_variable
-    @unpack surface_flux_values = cache.elements
     @unpack neighbor_ids, n_boundaries_per_direction = cache.boundaries
 
     if !(1 <= Component <= nvariables(equations))
@@ -52,11 +58,12 @@ function analyze(surface_variable::AnalysisSurfaceIntegral{Variable}, du, u, t,
         count = counts[direction]
         count == 0 && continue
 
-        normal = normal_sign_1d(direction, eltype(u))
+        normal = isodd(direction) ? -one(eltype(u)) : one(eltype(u))
         for boundary in firsts[direction]:lasts[direction]
             element = neighbor_ids[boundary]
             # This boundary-condition-adjusted flux is the value used by the DG divergence.
-            flux_component = surface_flux_values[Component, direction, element]
+            flux_component = tree_boundary_flux(mesh, dg, cache.elements, element,
+                                                direction, Component)
             result += variable.factor * normal * flux_component
         end
     end

@@ -8,6 +8,11 @@ for human readability.
 ## Changes in the MATRIX-Trixi.jl fork
 
 #### Added
+- MATRIX API 1.4 extends `NormalParabolicFlux` to 2D TreeMesh and DGMulti
+  and adds `Trixi.dgmulti_parabolic_face_integrals` for oriented face traces.
+  The DGMulti extension points `Trixi.dgmulti_gradient_variable`,
+  `Trixi.dgmulti_element_diffusivity` and `Trixi.dgmulti_interface_condition`
+  support discontinuous element coefficients and prescribed interior LDG fluxes.
 - Added the optional `polynomial_bounds=true` mode to
   `BoundsPreservingLimiterZhangShu` for affine variables in one-, two-, and
   three-dimensional DGSEM solutions. It uses extrema in 1D and conservative
