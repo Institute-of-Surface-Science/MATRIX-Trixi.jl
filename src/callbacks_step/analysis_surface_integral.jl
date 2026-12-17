@@ -49,8 +49,10 @@ divergence discretization. For equations written as
 \partial_t u = \nabla \cdot (D \nabla u),
 ```
 the conventional Fickian flux is obtained with `factor = -1`. The current implementation
-supports purely parabolic one-dimensional [`TreeMesh`](@ref) and two-dimensional
-[`P4estMesh`](@ref) semidiscretizations.
+supports purely parabolic one- and two-dimensional [`TreeMesh`](@ref) and
+[`DGMultiMesh`](@ref) semidiscretizations and two-dimensional [`P4estMesh`](@ref).
+When calling `Trixi.analyze` directly, evaluate `Trixi.rhs_parabolic!` for the
+desired state and time first. The integral reads the resulting numerical fluxes.
 
 - `component::Integer`: Index of the parabolic flux component
 - `factor`: Multiplicative factor applied to the outward normal flux
@@ -177,4 +179,5 @@ end
 include("analysis_surface_integral_1d.jl")
 include("analysis_surface_integral_2d.jl")
 include("analysis_surface_integral_3d.jl")
+include("analysis_surface_integral_dgmulti.jl")
 end # muladd
